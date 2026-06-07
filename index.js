@@ -2,14 +2,17 @@ require('dotenv').config();
 const fs = require('fs');
 const csv = require('csv-parser');
 const { Resend } = require('resend');
-const { getEmailContent } = require('./template');
+const { getTemplate, templates } = require('./templates');
 
 // Initialize Resend with your API key
 const resend = new Resend(process.env.RESEND_API_KEY);
 const fromEmail = process.env.FROM_EMAIL;
 
-// Get the CSV file path from command line arguments or use default
+// Get the CSV file path and template name from command line arguments or use defaults
 const CSV_FILE_PATH = process.argv[2] || './sample.csv';
+const TEMPLATE_NAME = process.argv[3] || process.env.TEMPLATE_NAME;
+const sendAll = TEMPLATE_NAME === 'all';
+
 // A small delay between requests to avoid hitting rate limits too quickly
 const BATCH_DELAY_MS = 500; 
 
@@ -19,25 +22,34 @@ async function sendEmail(row) {
     return;
   }
 
-  // Get dynamic content from the template
-  const { subject, html } = getEmailContent(row);
+  const templatesToSend = sendAll ? Object.keys(templates) : [TEMPLATE_NAME];
 
-  try {
-    const response = await resend.emails.send({
-      from: fromEmail,
-      to: row.email,
-      subject: subject,
-      html: html,
-    });
+  for (const templateName of templatesToSend) {
+    const { getEmailContent } = getTemplate(templateName);
+    const { subject, html } = getEmailContent(row);
+    const subjectPrefix = sendAll ? `[TEST: ${templateName}] ` : '';
 
-    // Check for Resend API errors inside the response object
-    if (response.error) {
-      console.error(`❌ Failed to send email to ${row.email}:`, response.error);
-    } else {
-      console.log(`✅ Sent email to ${row.email} (ID: ${response.data.id})`);
+    try {
+      const response = await resend.emails.send({
+        from: fromEmail,
+        to: row.email,
+        subject: subjectPrefix + subject,
+        html: html,
+      });
+
+      // Check for Resend API errors inside the response object
+      if (response.error) {
+        console.error(`❌ Failed to send template "${templateName}" to ${row.email}:`, response.error);
+      } else {
+        console.log(`✅ Sent template "${templateName}" to ${row.email} (ID: ${response.data.id})`);
+      }
+    } catch (error) {
+      console.error(`❌ Exception sending template "${templateName}" to ${row.email}:`, error);
     }
-  } catch (error) {
-    console.error(`❌ Exception sending email to ${row.email}:`, error);
+
+    if (sendAll && templatesToSend.indexOf(templateName) < templatesToSend.length - 1) {
+      await sleep(BATCH_DELAY_MS);
+    }
   }
 }
 
@@ -61,6 +73,7 @@ async function processCSV() {
 
   const results = [];
 
+  console.log(`Using template: ${TEMPLATE_NAME || 'default'} (available: ${Object.keys(templates).join(', ')})`);
   console.log(`Reading CSV file: ${CSV_FILE_PATH}...`);
   
   // Read and parse the CSV
